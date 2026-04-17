@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="en">
+    <head>
+        <title>three.js webgl - FBX loader</title>
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, user-scalable=no, minimum-scale=1.0, maximum-scale=1.0">
+        <style>
+            body { margin: 0; overflow: hidden; }
+            #info {
+                position: absolute;
+                top: 10px;
+                width: 100%;
+                text-align: center;
+                z-index: 100;
+                display:block;
+                color: #fff;
+            }
+        </style>
+    </head>
+
+    <body>
+        <div id="info">
+            <a href="https://threejs.org" target="_blank" rel="noopener">three.js</a> - FBXLoader con Ambiente y Audio<br />
+            Haz clic en cualquier parte para activar el sonido
+        </div>
+
+        <script type="importmap">
+            {
+                "imports": {
+                    "three": "https://unpkg.com/three@0.162.0/build/three.module.js",
+                    "three/addons/": "https://unpkg.com/three@0.162.0/examples/jsm/"
+                }
+            }
+        </script>
+
+        <script type="module">
+            import * as THREE from 'three';
+            import Stats from 'three/addons/libs/stats.module.js';
+            import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+            import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
+            import { GUI } from 'three/addons/libs/lil-gui.module.min.js';
+            import { RGBELoader } from 'three/addons/loaders/RGBELoader.js';
+
+            let camera, scene, renderer, stats, object, mixer, guiMorphsFolder;
+            const clock = new THREE.Clock();
+            const manager = new THREE.LoadingManager();
+
+            const params = { asset: 'nervous' };
+            const assets = ['Flair', 'morph_test','nervous'];
+
+            init();
+
+            function init() {
+                const container = document.createElement( 'div' );
+                document.body.appendChild( container );
+
+                // --- CÁMARA ---
+                camera = new THREE.PerspectiveCamera( 45, window.innerWidth / window.innerHeight, 1, 2000 );
+                camera.position.set( 100, 200, 300 );
+
+                scene = new THREE.Scene();
+
+                // --- ILUMINACIÓN ADICIONAL ---
+                const hemiLight = new THREE.HemisphereLight( 0xffffff, 0x444444, 3 );
+                hemiLight.position.set( 0, 200, 0 );
+                scene.add( hemiLight );
+
+                const dirLight = new THREE.DirectionalLight( 0xffffff, 3 );
+                dirLight.position.set( 0, 200, 100 );
+                dirLight.castShadow = true;
+                scene.add( dirLight );
+
+                // --- PISO CON TEXTURA (Punto 4) ---
+                const textureLoader = new THREE.TextureLoader();
+                const floorDiff = textureLoader.load('jsm/textures/suelo_tierra.jpg'); // Reemplaza con tu archivo
+                floorDiff.wrapS = floorDiff.wrapT = THREE.RepeatWrapping;
+                floorDiff.repeat.set(15, 15);
+
+                const mesh = new THREE.Mesh( 
+                    new THREE.PlaneGeometry( 2000, 2000 ), 
+                    new THREE.MeshStandardMaterial( { map: floorDiff, roughness: 0.8 } ) 
+                );
+                mesh.rotation.x = - Math.PI / 2;
+                mesh.receiveShadow = true;
+                scene.add( mesh );
+
+                const grid = new THREE.GridHelper( 2000, 20, 0x000000, 0x000000 );
+                grid.material.opacity = 0.2;
+                grid.material.transparent = true;
+                scene.add( grid );
+
+                // --- RENDERER ---
+                renderer = new THREE.WebGLRenderer( { antialias: true } );
+                renderer.setPixelRatio( window.devicePixelRatio );
+                renderer.setSize( window.innerWidth, window.innerHeight );
+                renderer.setAnimationLoop( animate );
+                renderer.shadowMap.enabled = true;
+                renderer.toneMapping = THREE.ACESFilmicToneMapping; // Mejora visual para HDR
+                container.appendChild( renderer.domElement );
+
+                // --- CONTROLES ---
+                const controls = new OrbitControls( camera, renderer.domElement );
+                controls.target.set( 0, 100, 0 );
+                controls.update();
+
+                // --- AMBIENTE HDR (Punto 1) ---
+                const rgbeLoader = new RGBELoader();
+                rgbeLoader.load('models/rgbe/lakeside_night_4k.hdr', function (texture) { // Reemplaza con tu .hdr
+                    texture.mapping = THREE.EquirectangularReflectionMapping;
+                    scene.background = texture;
+                    scene.environment = texture;
+                });
+
+                // --- AUDIO (Punto 3) ---
+                const listener = new THREE.AudioListener();
+                camera.add(listener);
+
+                const sound = new THREE.Audio(listener);
+                const audioLoader = new THREE.AudioLoader();
+                audioLoader.load('models/rgbe/ruido_cuervo.mp3', function (buffer) { // Reemplaza con tu .mp3
+                    sound.setBuffer(buffer);
+                    sound.setLoop(true);
+                    sound.setVolume(0.5);
+                });
+
+                // Desbloqueo de audio por interacción del usuario
+                window.addEventListener('click', () => {
+                    if (sound.buffer && !sound.isPlaying) sound.play();
+                });
+
+                // --- CARGA DE MODELO FBX ---
+                const loader = new FBXLoader( manager );
+                loadAsset( params.asset, loader );
+
+                // --- GUI ---
+                const gui = new GUI();
+                gui.add( params, 'asset', assets ).onChange( (v) => loadAsset(v, loader) );
+                guiMorphsFolder = gui.addFolder( 'Morphs' ).hide();
+
+                stats = new Stats();
+                container.appendChild( stats.dom );
+
+                window.addEventListener( 'resize', onWindowResize );
+            }
+
+            function loadAsset( asset, loader ) {
+                loader.load( 'models/fbx/' + asset + '.fbx', function ( group ) {
+                    if ( object ) {
+                        object.traverse( child => {
+                            if ( child.geometry ) child.geometry.dispose();
+                            if ( child.material ) {
+                                const materials = Array.isArray( child.material ) ? child.material : [ child.material ];
+                                materials.forEach( m => m.dispose() );
+                            }
+                        });
+                        scene.remove( object );
+                    }
+
+                    object = group;
+
+                    // Animación
+                    if ( object.animations && object.animations.length ) {
+                        mixer = new THREE.AnimationMixer( object );
+                        const action = mixer.clipAction( object.animations[ 0 ] );
+                        action.play();
+                    } else {
+                        mixer = null;
+                    }
+
+                    guiMorphsFolder.children.forEach( ( child ) => child.destroy() );
+                    guiMorphsFolder.hide();
+
+                    object.traverse( function ( child ) {
+                        if ( child.isMesh ) {
+                            // Punto 2: Se respetan las texturas originales del FBX 
+                            // Solo ajustamos propiedades para que reaccione al HDR
+                            child.castShadow = true;
+                            child.receiveShadow = true;
+                            
+                            if(child.material) {
+                                child.material.envMapIntensity = 1.0;
+                            }
+
+                            if ( child.morphTargetDictionary ) {
+                                guiMorphsFolder.show();
+                                const meshFolder = guiMorphsFolder.addFolder( child.name || child.uuid );
+                                Object.keys( child.morphTargetDictionary ).forEach( ( key ) => {
+                                    meshFolder.add( child.morphTargetInfluences, child.morphTargetDictionary[ key ], 0, 1, 0.01 );
+                                });
+                            }
+                        }
+                    });
+
+                    scene.add( object );
+                });
+            }
+
+            function onWindowResize() {
+                camera.aspect = window.innerWidth / window.innerHeight;
+                camera.updateProjectionMatrix();
+                renderer.setSize( window.innerWidth, window.innerHeight );
+            }
+
+            function animate() {
+                const delta = clock.getDelta();
+                if ( mixer ) mixer.update( delta );
+                renderer.render( scene, camera );
+                stats.update();
+            }
+        </script>
+    </body>
+</html>
